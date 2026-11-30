@@ -120,6 +120,20 @@ type RemoveNoteTag struct {
 
 func (c RemoveNoteTag) AggregateID() uuid.UUID { return c.NoteID }
 
+type AddNoteDependency struct {
+	NoteID       uuid.UUID
+	DependencyID uuid.UUID
+}
+
+func (c AddNoteDependency) AggregateID() uuid.UUID { return c.NoteID }
+
+type RemoveNoteDependency struct {
+	NoteID       uuid.UUID
+	DependencyID uuid.UUID
+}
+
+func (c RemoveNoteDependency) AggregateID() uuid.UUID { return c.NoteID }
+
 type ReceiveWebhook struct {
 	WebhookID uuid.UUID
 	Owner     string

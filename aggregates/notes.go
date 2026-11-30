@@ -28,8 +28,9 @@ type noteAggregate struct {
 	category    string
 	subcategory string
 	due         *time.Time
-	starred     bool
-	tags        []string
+	starred      bool
+	tags         []string
+	dependencies []uuid.UUID
 }
 
 func NewNoteAggregate(id uuid.UUID) *noteAggregate {
@@ -220,6 +221,25 @@ func (a *noteAggregate) HandleCommand(cmd evoke.Command) ([]evoke.Event, error) 
 			}
 		}
 		return nil, fmt.Errorf("tag not found: %s", c.Tag)
+	case commands.AddNoteDependency:
+		for _, d := range a.dependencies {
+			if d == c.DependencyID {
+				return nil, fmt.Errorf("dependency already exists")
+			}
+		}
+		return []evoke.Event{events.NoteDependencyAdded{NoteID: aggregateID, DependencyID: c.DependencyID}}, nil
+	case commands.RemoveNoteDependency:
+		found := false
+		for _, d := range a.dependencies {
+			if d == c.DependencyID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("dependency not found")
+		}
+		return []evoke.Event{events.NoteDependencyRemoved{NoteID: aggregateID, DependencyID: c.DependencyID}}, nil
 	}
 
 	return nil, fmt.Errorf("unhandled")
@@ -267,6 +287,16 @@ func (a *noteAggregate) Apply(e evoke.Event) error {
 			}
 		}
 		a.tags = filtered
+	case events.NoteDependencyAdded:
+		a.dependencies = append(a.dependencies, evt.DependencyID)
+	case events.NoteDependencyRemoved:
+		filtered := a.dependencies[:0]
+		for _, d := range a.dependencies {
+			if d != evt.DependencyID {
+				filtered = append(filtered, d)
+			}
+		}
+		a.dependencies = filtered
 	default:
 		return fmt.Errorf("not handled")
 	}

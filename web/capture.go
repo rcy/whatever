@@ -46,6 +46,7 @@ func captureNav(postAction, pictureURL, activePath string) g.Node {
 		h.Span(h.Style("font-weight:bold"), g.Text("NOTNOW")),
 		navItem("/capture/tasks", "tasks"),
 		navItem("/capture/reference", "notes"),
+		navItem("/capture/projects", "projects"),
 		h.Form(
 			h.Method("POST"),
 			h.Action(postAction),

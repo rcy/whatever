@@ -105,6 +105,16 @@ type NoteTagRemoved struct {
 	Tag    string
 }
 
+type NoteDependencyAdded struct {
+	NoteID       uuid.UUID
+	DependencyID uuid.UUID
+}
+
+type NoteDependencyRemoved struct {
+	NoteID       uuid.UUID
+	DependencyID uuid.UUID
+}
+
 type WebhookReceived struct {
 	WebhookID  uuid.UUID
 	Owner      string

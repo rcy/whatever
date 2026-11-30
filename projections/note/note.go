@@ -55,6 +55,11 @@ func New() (*Projection, error) {
 		return nil, fmt.Errorf("create table note_tags: %w", err)
 	}
 
+	_, err = db.Exec(`create table note_dependencies(note_id text not null, dependency_id text not null, primary key(note_id, dependency_id)) strict`)
+	if err != nil {
+		return nil, fmt.Errorf("create table note_dependencies: %w", err)
+	}
+
 	return &Projection{db: db}, nil
 }
 
@@ -90,7 +95,12 @@ func (p *Projection) Handle(evt evoke.Event, replaying bool) error {
 			return err
 		}
 
-		return err
+		_, err = p.db.Exec(`delete from note_dependencies where note_id = ? or dependency_id = ?`, e.NoteID, e.NoteID)
+		if err != nil {
+			return err
+		}
+
+		return nil
 	case events.NoteUndeleted:
 		q := `insert into notes(id, owner, ts, text, category, subcategory, due, state, status) select id, owner, ts, text, category, subcategory, due, state, status from deleted_notes where id = ?`
 		_, err := p.db.Exec(q, e.NoteID)
@@ -135,6 +145,12 @@ func (p *Projection) Handle(evt evoke.Event, replaying bool) error {
 		return err
 	case events.NoteTagRemoved:
 		_, err := p.db.Exec(`delete from note_tags where note_id = ? and tag = ?`, e.NoteID, e.Tag)
+		return err
+	case events.NoteDependencyAdded:
+		_, err := p.db.Exec(`insert into note_dependencies(note_id, dependency_id) values(?,?)`, e.NoteID, e.DependencyID)
+		return err
+	case events.NoteDependencyRemoved:
+		_, err := p.db.Exec(`delete from note_dependencies where note_id = ? and dependency_id = ?`, e.NoteID, e.DependencyID)
 		return err
 	default:
 		return fmt.Errorf("note projection event not handled: %T", evt)
@@ -286,6 +302,60 @@ func (p *Projection) FindTagsByOwnerAndCategory(owner, category string) ([]NoteT
 		 where n.owner = ? and n.category = ?
 		 order by nt.tag`, owner, category)
 	return tags, err
+}
+
+func (p *Projection) FindDependencies(noteID string) ([]Note, error) {
+	var notes []Note
+	err := p.db.Select(&notes, `select n.* from notes n join note_dependencies d on n.id = d.dependency_id where d.note_id = ? order by n.ts asc`, noteID)
+	return notes, err
+}
+
+func (p *Projection) FindTaskByText(owner, text string) (Note, bool, error) {
+	var n Note
+	err := p.db.Get(&n, `select * from notes where owner = ? and text = ? and category = 'task' and subcategory != 'done' limit 1`, owner, text)
+	if err != nil {
+		if err.Error() == "sql: no rows in result set" {
+			return Note{}, false, nil
+		}
+		return Note{}, false, err
+	}
+	return n, true, nil
+}
+
+func (p *Projection) IsAncestor(noteID, candidateAncestorID string) (bool, error) {
+	visited := map[string]bool{}
+	return p.isAncestorWalk(noteID, candidateAncestorID, visited)
+}
+
+func (p *Projection) isAncestorWalk(noteID, target string, visited map[string]bool) (bool, error) {
+	if visited[noteID] {
+		return false, nil
+	}
+	visited[noteID] = true
+	var parentIDs []string
+	err := p.db.Select(&parentIDs, `select note_id from note_dependencies where dependency_id = ?`, noteID)
+	if err != nil {
+		return false, err
+	}
+	for _, pid := range parentIDs {
+		if pid == target {
+			return true, nil
+		}
+		found, err := p.isAncestorWalk(pid, target, visited)
+		if err != nil {
+			return false, err
+		}
+		if found {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (p *Projection) FindTopLevelTasks(owner string) ([]Note, error) {
+	var notes []Note
+	err := p.db.Select(&notes, `select * from notes where owner = ? and category = 'task' and subcategory != 'done' and id not in (select dependency_id from note_dependencies) order by ts desc`, owner)
+	return notes, err
 }
 
 type SubcategoryCount struct {
