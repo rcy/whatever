@@ -18,6 +18,16 @@ release:
 	git tag ${TAG}
 	git push origin ${TAG}
 
+export GIT_SHA=$(shell git rev-parse --short HEAD)
+docker-build:
+	docker buildx build --platform linux/amd64 -t whatever:$(GIT_SHA) -t whatever:latest --progress=plain .
+docker-push:
+	docker save whatever:$(GIT_SHA) whatever:latest | ssh bricks docker load
+docker-deploy:
+	DOCKER_HOST=ssh://bricks docker compose up -d
+	ssh bricks docker image prune -f
+deploy: docker-build docker-push docker-deploy
+
 tags:
 	git tag --list | tail
 
