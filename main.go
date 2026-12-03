@@ -20,6 +20,7 @@ func main() {
 	a, err := app.New(filename, app.Config{
 		GoogleClientID:     os.Getenv("GOOGLE_CLIENT_ID"),
 		GoogleClientSecret: os.Getenv("GOOGLE_CLIENT_SECRET"),
+		NATSURL:            os.Getenv("NATS_URL"),
 	})
 	if err != nil {
 		log.Fatal(err)

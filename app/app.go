@@ -11,16 +11,18 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/rcy/evoke"
 	"github.com/rcy/whatever/aggregates"
 	"github.com/rcy/whatever/commands"
 	"github.com/rcy/whatever/events"
 	"github.com/rcy/whatever/projections/note"
 	appriver "github.com/rcy/whatever/river"
+	"github.com/rcy/whatever/workers/bskysync"
 	"github.com/rcy/whatever/workers/classify"
 	"github.com/rcy/whatever/workers/enrich"
 	"github.com/rcy/whatever/workers/webhook"
-	"github.com/rcy/whatever/workers/bskysync"
 	"github.com/rcy/whatever/workers/youtubesync"
 	"github.com/riverqueue/river"
 	"golang.org/x/oauth2"
@@ -32,14 +34,19 @@ type App struct {
 	Notes         *note.Projection
 	River         *appriver.Client
 	DataDir       string
+	EvokeFile     string
 	EventDebugger interface {
 		DebugEvents() ([]evoke.RecordedEvent, error)
+	}
+	Migrator interface {
+		MigrateFromSQLite(sqliteFile string) (int, error)
 	}
 }
 
 type Config struct {
 	GoogleClientID     string
 	GoogleClientSecret string
+	NATSURL            string
 }
 
 func New(filename string, cfg Config) (*App, error) {
@@ -47,10 +54,44 @@ func New(filename string, cfg Config) (*App, error) {
 		return nil, errors.New("filename is empty")
 	}
 
-	eventStore, err := evoke.NewFileStore(filename)
-	if err != nil {
-		log.Fatal(err)
+	dataDir := filepath.Dir(filename)
+
+	natsCfg := evoke.NATSStoreConfig{
+		Stream:        "WHATEVER",
+		SubjectPrefix: "whatever.events",
+		Timeout:       5 * time.Second,
 	}
+
+	var eventStore interface {
+		evoke.EventStore
+		evoke.EventRegisterer
+		DebugEvents() ([]evoke.RecordedEvent, error)
+		MigrateFromSQLite(sqliteFile string) (int, error)
+	}
+	if cfg.NATSURL != "" {
+		nc, err := nats.Connect(cfg.NATSURL)
+		if err != nil {
+			return nil, fmt.Errorf("nats connect %s: %w", cfg.NATSURL, err)
+		}
+		js, err := jetstream.New(nc)
+		if err != nil {
+			nc.Close()
+			return nil, fmt.Errorf("jetstream: %w", err)
+		}
+		eventStore, err = evoke.NewNATSStore(js, natsCfg)
+		if err != nil {
+			nc.Close()
+			return nil, fmt.Errorf("nats store: %w", err)
+		}
+	} else {
+		natsCfg.ClientPort = 4222
+		var err error
+		eventStore, err = evoke.NewEmbeddedNATSStore(filepath.Join(dataDir, "nats"), natsCfg)
+		if err != nil {
+			return nil, fmt.Errorf("embedded nats: %w", err)
+		}
+	}
+
 	evoke.RegisterEvent(eventStore, &events.NoteCreated{})
 	evoke.RegisterEvent(eventStore, &events.NoteOwnerSet{})
 	evoke.RegisterEvent(eventStore, &events.NoteEnrichmentRequested{})
@@ -148,8 +189,6 @@ func New(filename string, cfg Config) (*App, error) {
 	}
 
 	// River job queue
-	dataDir := filepath.Dir(filename)
-
 	workers := river.NewWorkers()
 	river.AddWorker(workers, classify.NewJobWorker(commandBus))
 	river.AddWorker(workers, enrich.NewJobWorker(commandBus))
@@ -194,7 +233,9 @@ func New(filename string, cfg Config) (*App, error) {
 		Notes:         noteProjection,
 		River:         riverClient,
 		DataDir:       dataDir,
+		EvokeFile:     filename,
 		EventDebugger: eventStore,
+		Migrator:      eventStore,
 	}, nil
 }
 
