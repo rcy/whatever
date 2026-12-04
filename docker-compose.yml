@@ -1,5 +1,5 @@
 services:
-  whatever:
+  web:
     image: whatever:latest
     ports:
       - "8090:8080"
