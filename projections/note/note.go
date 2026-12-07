@@ -278,6 +278,18 @@ func (p *Projection) FindAllByCategoryAndTag(owner, category, tag string) ([]Not
 	return noteList, err
 }
 
+// FindAllByCategoryAndTagAnyOwner returns notes across all owners in the
+// given category that carry the given tag.
+func (p *Projection) FindAllByCategoryAndTagAnyOwner(category, tag string) ([]Note, error) {
+	var noteList []Note
+	err := p.db.Select(&noteList,
+		`select distinct notes.* from notes
+		 join note_tags on note_tags.note_id = notes.id
+		 where notes.category = ? and note_tags.tag = ?
+		 order by notes.ts`, category, tag)
+	return noteList, err
+}
+
 func (p *Projection) FindAllTagsForOwner(owner string) ([]string, error) {
 	var tags []string
 	err := p.db.Select(&tags,

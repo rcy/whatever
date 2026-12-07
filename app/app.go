@@ -22,6 +22,7 @@ import (
 	"github.com/rcy/whatever/workers/bskysync"
 	"github.com/rcy/whatever/workers/classify"
 	"github.com/rcy/whatever/workers/enrich"
+	"github.com/rcy/whatever/workers/rsssync"
 	"github.com/rcy/whatever/workers/webhook"
 	"github.com/rcy/whatever/workers/youtubesync"
 	"github.com/riverqueue/river"
@@ -201,6 +202,7 @@ func New(filename string, cfg Config) (*App, error) {
 	}
 	river.AddWorker(workers, youtubesync.NewJobWorker(commandBus, ytOAuthConfig, dataDir))
 	river.AddWorker(workers, bskysync.NewJobWorker(commandBus, dataDir))
+	river.AddWorker(workers, rsssync.NewJobWorker(commandBus, noteProjection, dataDir))
 
 	ytSyncJob := river.NewPeriodicJob(
 		river.PeriodicInterval(6*time.Hour),
@@ -218,7 +220,15 @@ func New(filename string, cfg Config) (*App, error) {
 		&river.PeriodicJobOpts{ID: "bsky_sync"},
 	)
 
-	riverClient, err := appriver.New(dataDir, workers, ytSyncJob, bskySyncJob)
+	rssSyncJob := river.NewPeriodicJob(
+		river.PeriodicInterval(1*time.Hour),
+		func() (river.JobArgs, *river.InsertOpts) {
+			return rsssync.JobArgs{}, nil
+		},
+		&river.PeriodicJobOpts{ID: "rss_sync"},
+	)
+
+	riverClient, err := appriver.New(dataDir, workers, ytSyncJob, bskySyncJob, rssSyncJob)
 	if err != nil {
 		return nil, fmt.Errorf("river: %w", err)
 	}
@@ -227,6 +237,8 @@ func New(filename string, cfg Config) (*App, error) {
 	eventBus.Subscribe(events.NoteCreated{}, &classifyEnqueuer{riverClient: riverClient})
 	// Enqueue enrich jobs for enrichment requests
 	eventBus.Subscribe(events.NoteEnrichmentRequested{}, &enrichEnqueuer{riverClient: riverClient})
+	// Sync a feed right away when a note is tagged as one
+	eventBus.Subscribe(events.NoteTagAdded{}, &rssEnqueuer{riverClient: riverClient})
 
 	return &App{
 		Commander:     commandBus,
@@ -263,6 +275,20 @@ func (e *enrichEnqueuer) Handle(ev evoke.Event, replay bool) error {
 	return e.riverClient.Insert(context.Background(), enrich.JobArgs{
 		NoteID: evt.NoteID,
 		Text:   evt.Text,
+	}, nil)
+}
+
+type rssEnqueuer struct {
+	riverClient *appriver.Client
+}
+
+func (e *rssEnqueuer) Handle(ev evoke.Event, replay bool) error {
+	evt := ev.(events.NoteTagAdded)
+	if evt.Tag != rsssync.FeedTag {
+		return nil
+	}
+	return e.riverClient.Insert(context.Background(), rsssync.JobArgs{
+		NoteID: evt.NoteID.String(),
 	}, nil)
 }
 
