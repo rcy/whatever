@@ -28,10 +28,6 @@ const (
 	// ItemTag marks notes created from feed entries. It must differ from
 	// FeedTag so entries are not themselves treated as feeds.
 	ItemTag = "rss-item"
-
-	// maxFirstSync caps how many entries are imported the first time a feed
-	// is synced, so subscribing to a feed doesn't flood the notes.
-	maxFirstSync = 10
 )
 
 type JobArgs struct {
@@ -39,7 +35,8 @@ type JobArgs struct {
 	NoteID string `json:"note_id,omitempty"`
 	// Restore also repairs entries imported earlier: deleted entry notes are
 	// undeleted, a missing rss-item tag is re-added, and bare-link notes get
-	// the feed title. Set when a feed is (re)tagged, not on periodic runs, so
+	// the feed title, and entries skipped by the old 10-entry first-sync cap
+	// are imported. Set when a feed is (re)tagged, not on periodic runs, so
 	// deleting an entry sticks until the feed is explicitly retagged.
 	Restore bool `json:"restore,omitempty"`
 }
@@ -96,20 +93,24 @@ func (w *JobWorker) syncFeed(ctx context.Context, feedNote note.Note, restore bo
 	if err != nil {
 		return fmt.Errorf("load seen: %w", err)
 	}
-	isFirstSync := len(seen) == 0
-
 	var newItems []*gofeed.Item
 	for _, item := range feed.Items {
 		if item.Link == "" {
 			continue
 		}
 		if seen[itemKey(item)] {
-			if restore {
-				if err := w.restoreItem(feedNote.Owner, item); err != nil {
-					return fmt.Errorf("restore %s: %w", item.Link, err)
-				}
+			if !restore {
+				continue
 			}
-			continue
+			found, err := w.restoreItem(feedNote.Owner, item)
+			if err != nil {
+				return fmt.Errorf("restore %s: %w", item.Link, err)
+			}
+			if found {
+				continue
+			}
+			// Seen but no note exists, not even a deleted one: skipped by
+			// the old first-sync cap, so import it now.
 		}
 		newItems = append(newItems, item)
 	}
@@ -118,14 +119,6 @@ func (w *JobWorker) syncFeed(ctx context.Context, feedNote note.Note, restore bo
 	slices.SortStableFunc(newItems, func(a, b *gofeed.Item) int {
 		return itemTime(a).Compare(itemTime(b))
 	})
-	if isFirstSync && len(newItems) > maxFirstSync {
-		// Mark the older entries as seen without importing them.
-		for _, item := range newItems[:len(newItems)-maxFirstSync] {
-			seen[itemKey(item)] = true
-		}
-		newItems = newItems[len(newItems)-maxFirstSync:]
-	}
-
 	var createErr error
 	for _, item := range newItems {
 		if err := w.createItemNote(feedNote.Owner, item); err != nil {
@@ -174,32 +167,31 @@ func itemText(item *gofeed.Item) string {
 	return title + " " + item.Link
 }
 
-// restoreItem repairs the note previously created for item, if any. Entries
-// that were seen but never got a note (skipped by the first-sync cap) are
-// left alone.
-func (w *JobWorker) restoreItem(owner string, item *gofeed.Item) error {
+// restoreItem repairs the note previously created for item, and reports
+// whether one exists (live or deleted).
+func (w *JobWorker) restoreItem(owner string, item *gofeed.Item) (found bool, err error) {
 	matches, err := w.notes.FindByOwnerAndURL(owner, item.Link)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if len(matches) == 0 {
-		return nil
+		return false, nil
 	}
 	// Live notes sort first, so a deleted one is only picked when no live one exists.
 	m := matches[0]
 	if m.Deleted {
 		if err := w.cmdSender.Send(commands.UndeleteNote{NoteID: m.ID}); err != nil {
-			return fmt.Errorf("undelete: %w", err)
+			return true, fmt.Errorf("undelete: %w", err)
 		}
 	}
 
 	tags, err := w.notes.FindTagsForNote(m.ID)
 	if err != nil {
-		return err
+		return true, err
 	}
 	if !slices.Contains(tags, ItemTag) {
 		if err := w.cmdSender.Send(commands.AddNoteTag{NoteID: m.ID, Tag: ItemTag}); err != nil {
-			return fmt.Errorf("tag: %w", err)
+			return true, fmt.Errorf("tag: %w", err)
 		}
 	}
 
@@ -207,10 +199,10 @@ func (w *JobWorker) restoreItem(owner string, item *gofeed.Item) error {
 	// successful enrichments are kept.
 	if text := itemText(item); strings.TrimSpace(m.Text) == item.Link && text != item.Link {
 		if err := w.cmdSender.Send(commands.UpdateNoteText{NoteID: m.ID, Text: text}); err != nil {
-			return fmt.Errorf("update text: %w", err)
+			return true, fmt.Errorf("update text: %w", err)
 		}
 	}
-	return nil
+	return true, nil
 }
 
 func itemKey(item *gofeed.Item) string {

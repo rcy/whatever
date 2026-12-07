@@ -98,15 +98,15 @@ func TestSync(t *testing.T) {
 	w := NewJobWorker(sender, proj, t.TempDir())
 	job := &river.Job[JobArgs]{}
 
-	// First sync: capped, oldest first.
+	// First sync: everything in the feed, oldest first.
 	if err := w.Work(context.Background(), job); err != nil {
 		t.Fatal(err)
 	}
 	got := sender.created()
-	if len(got) != maxFirstSync {
-		t.Fatalf("first sync created %d notes, want %d", len(got), maxFirstSync)
+	if len(got) != itemCount {
+		t.Fatalf("first sync created %d notes, want %d", len(got), itemCount)
 	}
-	if got[0].Text != "Post 6 https://example.com/6" || got[len(got)-1].Text != "Post 15 https://example.com/15" {
+	if got[0].Text != "Post 1 https://example.com/1" || got[len(got)-1].Text != "Post 15 https://example.com/15" {
 		t.Errorf("unexpected order: first=%s last=%s", got[0].Text, got[len(got)-1].Text)
 	}
 	for _, c := range got {
@@ -232,6 +232,62 @@ func TestRestore(t *testing.T) {
 	}
 	if len(sender.sent) != 0 {
 		t.Fatalf("second restore sent %+v", sender.sent)
+	}
+}
+
+// Feeds synced before the first-sync cap was removed have older entries
+// marked seen but never imported; retagging imports them.
+func TestRestoreImportsEntriesSkippedByOldCap(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(rssFeed(4)))
+	}))
+	defer srv.Close()
+
+	proj, err := note.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	feedID := uuid.New()
+	mustHandle(t, proj, events.NoteCreated{NoteID: feedID, Owner: "u1", Text: srv.URL,
+		Category: notesmeta.Note.Slug, Subcategory: "bookmark", CreatedAt: time.Now()})
+	mustHandle(t, proj, events.NoteTagAdded{NoteID: feedID, Tag: FeedTag})
+
+	// State left by the old cap: all 4 seen, only 3 and 4 imported.
+	dataDir := t.TempDir()
+	seen := map[string]bool{"g1": true, "g2": true, "g3": true, "g4": true}
+	if err := saveSeen(dataDir, feedID, seen); err != nil {
+		t.Fatal(err)
+	}
+	for _, i := range []int{3, 4} {
+		id := uuid.New()
+		mustHandle(t, proj, events.NoteCreated{NoteID: id, Owner: "u1", Text: fmt.Sprintf("Post %d https://example.com/%d", i, i),
+			Category: notesmeta.Note.Slug, Subcategory: "process", CreatedAt: time.Now()})
+		mustHandle(t, proj, events.NoteTagAdded{NoteID: id, Tag: ItemTag})
+	}
+
+	sender := &fakeSender{proj: proj}
+	w := NewJobWorker(sender, proj, dataDir)
+
+	// Periodic runs leave them alone.
+	if err := w.Work(context.Background(), &river.Job[JobArgs]{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(sender.created()); n != 0 {
+		t.Fatalf("periodic run created %d notes, want 0", n)
+	}
+
+	// Retagging imports the two skipped entries, and nothing else.
+	job := &river.Job[JobArgs]{Args: JobArgs{NoteID: feedID.String(), Restore: true}}
+	if err := w.Work(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	var texts []string
+	for _, c := range sender.created() {
+		texts = append(texts, c.Text)
+	}
+	want := []string{"Post 1 https://example.com/1", "Post 2 https://example.com/2"}
+	if !slices.Equal(texts, want) {
+		t.Fatalf("got %q, want %q", texts, want)
 	}
 }
 
