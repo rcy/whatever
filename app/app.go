@@ -237,7 +237,8 @@ func New(filename string, cfg Config) (*App, error) {
 	eventBus.Subscribe(events.NoteCreated{}, &classifyEnqueuer{riverClient: riverClient})
 	// Enqueue enrich jobs for enrichment requests
 	eventBus.Subscribe(events.NoteEnrichmentRequested{}, &enrichEnqueuer{riverClient: riverClient})
-	// Sync a feed right away when a note is tagged as one
+	// Sync a feed right away when a note is tagged as one, restoring any
+	// previously imported entries that were deleted or altered
 	eventBus.Subscribe(events.NoteTagAdded{}, &rssEnqueuer{riverClient: riverClient})
 
 	return &App{
@@ -288,7 +289,8 @@ func (e *rssEnqueuer) Handle(ev evoke.Event, replay bool) error {
 		return nil
 	}
 	return e.riverClient.Insert(context.Background(), rsssync.JobArgs{
-		NoteID: evt.NoteID.String(),
+		NoteID:  evt.NoteID.String(),
+		Restore: true,
 	}, nil)
 }
 

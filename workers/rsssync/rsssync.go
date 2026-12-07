@@ -37,6 +37,11 @@ const (
 type JobArgs struct {
 	// NoteID limits the sync to a single feed note. Empty syncs all feeds.
 	NoteID string `json:"note_id,omitempty"`
+	// Restore also repairs entries imported earlier: deleted entry notes are
+	// undeleted, a missing rss-item tag is re-added, and bare-link notes get
+	// the feed title. Set when a feed is (re)tagged, not on periodic runs, so
+	// deleting an entry sticks until the feed is explicitly retagged.
+	Restore bool `json:"restore,omitempty"`
 }
 
 func (JobArgs) Kind() string { return "rss_sync" }
@@ -67,14 +72,14 @@ func (w *JobWorker) Work(ctx context.Context, job *river.Job[JobArgs]) error {
 		}
 		// A failing feed shouldn't block the others or cause the whole job
 		// to retry; it'll be tried again on the next periodic run.
-		if err := w.syncFeed(ctx, f); err != nil {
+		if err := w.syncFeed(ctx, f, job.Args.Restore); err != nil {
 			slog.Error("rss sync failed", "note_id", f.ID, "err", err)
 		}
 	}
 	return nil
 }
 
-func (w *JobWorker) syncFeed(ctx context.Context, feedNote note.Note) error {
+func (w *JobWorker) syncFeed(ctx context.Context, feedNote note.Note, restore bool) error {
 	feedURL := xurls.Strict().FindString(feedNote.Text)
 	if feedURL == "" {
 		return fmt.Errorf("no url in note text %q", feedNote.Text)
@@ -95,7 +100,15 @@ func (w *JobWorker) syncFeed(ctx context.Context, feedNote note.Note) error {
 
 	var newItems []*gofeed.Item
 	for _, item := range feed.Items {
-		if item.Link == "" || seen[itemKey(item)] {
+		if item.Link == "" {
+			continue
+		}
+		if seen[itemKey(item)] {
+			if restore {
+				if err := w.restoreItem(feedNote.Owner, item); err != nil {
+					return fmt.Errorf("restore %s: %w", item.Link, err)
+				}
+			}
 			continue
 		}
 		newItems = append(newItems, item)
@@ -135,11 +148,10 @@ func (w *JobWorker) createItemNote(owner string, item *gofeed.Item) error {
 		createdAt = time.Now()
 	}
 
-	// Text is just the link; the URL triggers enrichment, which prepends the title.
 	err := w.cmdSender.Send(commands.CreateNote{
 		Owner:       owner,
 		NoteID:      noteID,
-		Text:        item.Link,
+		Text:        itemText(item),
 		Category:    notesmeta.Note.Slug,
 		Subcategory: notesmeta.Note.Inbox().Slug,
 		CreatedAt:   createdAt,
@@ -148,6 +160,57 @@ func (w *JobWorker) createItemNote(owner string, item *gofeed.Item) error {
 		return err
 	}
 	return w.cmdSender.Send(commands.AddNoteTag{NoteID: noteID, Tag: ItemTag})
+}
+
+// itemText returns "Title link" using the feed's own title, matching the
+// shape enrichment produces. Because the text doesn't start with the URL,
+// enrichment is skipped, so sites that block fetchers still get titles.
+// Falls back to the bare link (which does get enriched) when untitled.
+func itemText(item *gofeed.Item) string {
+	title := strings.Join(strings.Fields(item.Title), " ")
+	if title == "" {
+		return item.Link
+	}
+	return title + " " + item.Link
+}
+
+// restoreItem repairs the note previously created for item, if any. Entries
+// that were seen but never got a note (skipped by the first-sync cap) are
+// left alone.
+func (w *JobWorker) restoreItem(owner string, item *gofeed.Item) error {
+	matches, err := w.notes.FindByOwnerAndURL(owner, item.Link)
+	if err != nil {
+		return err
+	}
+	if len(matches) == 0 {
+		return nil
+	}
+	// Live notes sort first, so a deleted one is only picked when no live one exists.
+	m := matches[0]
+	if m.Deleted {
+		if err := w.cmdSender.Send(commands.UndeleteNote{NoteID: m.ID}); err != nil {
+			return fmt.Errorf("undelete: %w", err)
+		}
+	}
+
+	tags, err := w.notes.FindTagsForNote(m.ID)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(tags, ItemTag) {
+		if err := w.cmdSender.Send(commands.AddNoteTag{NoteID: m.ID, Tag: ItemTag}); err != nil {
+			return fmt.Errorf("tag: %w", err)
+		}
+	}
+
+	// Only replace text that is exactly the bare link, so user edits and
+	// successful enrichments are kept.
+	if text := itemText(item); strings.TrimSpace(m.Text) == item.Link && text != item.Link {
+		if err := w.cmdSender.Send(commands.UpdateNoteText{NoteID: m.ID, Text: text}); err != nil {
+			return fmt.Errorf("update text: %w", err)
+		}
+	}
+	return nil
 }
 
 func itemKey(item *gofeed.Item) string {

@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/mmcdole/gofeed"
 	"github.com/rcy/evoke"
 	"github.com/rcy/whatever/catalog/notesmeta"
 	"github.com/rcy/whatever/commands"
@@ -18,12 +20,34 @@ import (
 	"github.com/riverqueue/river"
 )
 
+// fakeSender records commands and, when proj is set, applies the ones the
+// worker sends to the projection as the real aggregate's events would.
 type fakeSender struct {
 	sent []evoke.Command
+	proj *note.Projection
 }
 
-func (f *fakeSender) Send(cmd evoke.Command) error { f.sent = append(f.sent, cmd); return nil }
-func (f *fakeSender) MustSend(cmd evoke.Command)   { f.sent = append(f.sent, cmd) }
+func (f *fakeSender) Send(cmd evoke.Command) error {
+	f.sent = append(f.sent, cmd)
+	if f.proj == nil {
+		return nil
+	}
+	var evt evoke.Event
+	switch c := cmd.(type) {
+	case commands.CreateNote:
+		evt = events.NoteCreated{NoteID: c.NoteID, Owner: c.Owner, Text: c.Text, Category: c.Category, Subcategory: c.Subcategory, CreatedAt: c.CreatedAt}
+	case commands.AddNoteTag:
+		evt = events.NoteTagAdded{NoteID: c.NoteID, Tag: c.Tag}
+	case commands.UndeleteNote:
+		evt = events.NoteUndeleted{NoteID: c.NoteID}
+	case commands.UpdateNoteText:
+		evt = events.NoteTextUpdated{NoteID: c.NoteID, Text: c.Text}
+	default:
+		return nil
+	}
+	return f.proj.Handle(evt, false)
+}
+func (f *fakeSender) MustSend(cmd evoke.Command) { _ = f.Send(cmd) }
 
 func (f *fakeSender) created() []commands.CreateNote {
 	var out []commands.CreateNote
@@ -82,7 +106,7 @@ func TestSync(t *testing.T) {
 	if len(got) != maxFirstSync {
 		t.Fatalf("first sync created %d notes, want %d", len(got), maxFirstSync)
 	}
-	if got[0].Text != "https://example.com/6" || got[len(got)-1].Text != "https://example.com/15" {
+	if got[0].Text != "Post 6 https://example.com/6" || got[len(got)-1].Text != "Post 15 https://example.com/15" {
 		t.Errorf("unexpected order: first=%s last=%s", got[0].Text, got[len(got)-1].Text)
 	}
 	for _, c := range got {
@@ -106,13 +130,108 @@ func TestSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	got = sender.created()
-	if len(got) != 2 || got[0].Text != "https://example.com/16" || got[1].Text != "https://example.com/17" {
+	if len(got) != 2 || got[0].Text != "Post 16 https://example.com/16" || got[1].Text != "Post 17 https://example.com/17" {
 		t.Fatalf("incremental sync got %+v", got)
 	}
 	for _, c := range sender.sent {
 		if tag, ok := c.(commands.AddNoteTag); ok && tag.Tag != ItemTag {
 			t.Errorf("item tagged %q, want %q", tag.Tag, ItemTag)
 		}
+	}
+}
+
+func TestItemText(t *testing.T) {
+	feed, err := gofeed.NewParser().ParseString(`<?xml version="1.0"?><rss version="2.0"><channel><title>t</title>
+		<item><title>World&#039;s most
+		  expensive joke</title><link>https://example.com/a</link></item>
+		<item><link>https://example.com/b</link></item>
+	</channel></rss>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := itemText(feed.Items[0]), "World's most expensive joke https://example.com/a"; got != want {
+		t.Errorf("titled: got %q, want %q", got, want)
+	}
+	if got, want := itemText(feed.Items[1]), "https://example.com/b"; got != want {
+		t.Errorf("untitled: got %q, want %q", got, want)
+	}
+}
+
+func TestRestore(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(rssFeed(3)))
+	}))
+	defer srv.Close()
+
+	proj, err := note.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	feedID := uuid.New()
+	mustHandle(t, proj, events.NoteCreated{NoteID: feedID, Owner: "u1", Text: srv.URL,
+		Category: notesmeta.Note.Slug, Subcategory: "bookmark", CreatedAt: time.Now()})
+	mustHandle(t, proj, events.NoteTagAdded{NoteID: feedID, Tag: FeedTag})
+
+	sender := &fakeSender{proj: proj}
+	w := NewJobWorker(sender, proj, t.TempDir())
+	if err := w.Work(context.Background(), &river.Job[JobArgs]{}); err != nil {
+		t.Fatal(err)
+	}
+	items, err := proj.FindAllByCategoryAndTag("u1", notesmeta.Note.Slug, ItemTag)
+	if err != nil || len(items) != 3 {
+		t.Fatalf("want 3 items, got %d (%v)", len(items), err)
+	}
+	byText := map[string]note.Note{}
+	for _, n := range items {
+		byText[n.Text] = n
+	}
+	deleted := byText["Post 1 https://example.com/1"]
+	untagged := byText["Post 2 https://example.com/2"]
+	bare := byText["Post 3 https://example.com/3"]
+
+	// Simulate: one deleted, one lost its tag, one left as a bare link.
+	mustHandle(t, proj, events.NoteDeleted{NoteID: deleted.ID})
+	mustHandle(t, proj, events.NoteTagRemoved{NoteID: untagged.ID, Tag: ItemTag})
+	mustHandle(t, proj, events.NoteTextUpdated{NoteID: bare.ID, Text: "https://example.com/3"})
+
+	// A periodic run must not bring anything back.
+	sender.sent = nil
+	if err := w.Work(context.Background(), &river.Job[JobArgs]{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(sender.sent) != 0 {
+		t.Fatalf("periodic run sent %d commands, want 0", len(sender.sent))
+	}
+
+	// Retagging restores all three, without creating duplicates.
+	job := &river.Job[JobArgs]{Args: JobArgs{NoteID: feedID.String(), Restore: true}}
+	if err := w.Work(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(sender.created()); n != 0 {
+		t.Fatalf("restore created %d notes, want 0", n)
+	}
+	items, _ = proj.FindAllByCategoryAndTag("u1", notesmeta.Note.Slug, ItemTag)
+	var texts []string
+	for _, n := range items {
+		texts = append(texts, n.Text)
+	}
+	slices.Sort(texts)
+	want := []string{"Post 1 https://example.com/1", "Post 2 https://example.com/2", "Post 3 https://example.com/3"}
+	if !slices.Equal(texts, want) {
+		t.Fatalf("after restore got %q, want %q", texts, want)
+	}
+	if got, _ := proj.FindAllDeleted("u1"); len(got) != 0 {
+		t.Fatalf("still %d deleted notes", len(got))
+	}
+
+	// Restoring again is a no-op.
+	sender.sent = nil
+	if err := w.Work(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	if len(sender.sent) != 0 {
+		t.Fatalf("second restore sent %+v", sender.sent)
 	}
 }
 

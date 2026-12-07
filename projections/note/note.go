@@ -2,6 +2,8 @@ package note
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
@@ -288,6 +290,34 @@ func (p *Projection) FindAllByCategoryAndTagAnyOwner(category, tag string) ([]No
 		 where notes.category = ? and note_tags.tag = ?
 		 order by notes.ts`, category, tag)
 	return noteList, err
+}
+
+// NoteMatch is a note found by FindByOwnerAndURL, live or deleted.
+type NoteMatch struct {
+	Note
+	Deleted bool `db:"deleted"`
+}
+
+// FindByOwnerAndURL returns the owner's notes, including deleted ones, whose
+// text contains url as a whitespace-separated word. Live notes come first.
+func (p *Projection) FindByOwnerAndURL(owner, url string) ([]NoteMatch, error) {
+	var candidates []NoteMatch
+	err := p.db.Select(&candidates,
+		`select *, 0 as deleted from notes where owner = ? and instr(text, ?) > 0
+		 union all
+		 select *, 1 as deleted from deleted_notes where owner = ? and instr(text, ?) > 0
+		 order by deleted, ts desc`, owner, url, owner, url)
+	if err != nil {
+		return nil, err
+	}
+	// instr also matches prefixes (example.com/1 in example.com/15); keep exact words only.
+	var matches []NoteMatch
+	for _, c := range candidates {
+		if slices.Contains(strings.Fields(c.Text), url) {
+			matches = append(matches, c)
+		}
+	}
+	return matches, nil
 }
 
 func (p *Projection) FindAllTagsForOwner(owner string) ([]string, error) {
