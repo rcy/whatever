@@ -21,13 +21,13 @@ var location = func() *time.Location {
 }()
 
 type noteAggregate struct {
-	id          uuid.UUID
-	owner       string
-	deleted     bool
-	text        string
-	category    string
-	subcategory string
-	due         *time.Time
+	id           uuid.UUID
+	owner        string
+	deleted      bool
+	text         string
+	category     string
+	subcategory  string
+	due          *time.Time
 	starred      bool
 	tags         []string
 	dependencies []uuid.UUID
@@ -159,7 +159,7 @@ func (a *noteAggregate) HandleCommand(cmd evoke.Command) ([]evoke.Event, error) 
 		}
 
 		if a.subcategory == transition.TargetSlug {
-			return nil, fmt.Errorf("note already set to subcategory: %s", subcategory)
+			return nil, fmt.Errorf("note already set to subcategory: %s", a.subcategory)
 		}
 		eventList := []evoke.Event{events.NoteSubcategoryChanged{
 			NoteID:      aggregateID,

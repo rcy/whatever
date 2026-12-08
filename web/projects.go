@@ -176,7 +176,6 @@ func (s *webservice) captureProjectsIndex(w http.ResponseWriter, r *http.Request
 	}).Render(w)
 }
 
-
 func (s *webservice) captureProjectTree(w http.ResponseWriter, r *http.Request) {
 	owner := getUserInfo(r).Id
 	noteID := chi.URLParam(r, "noteID")

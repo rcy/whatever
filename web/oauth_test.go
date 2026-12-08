@@ -23,7 +23,7 @@ const testSecret = "0123456789abcdef0123456789abcdef"
 
 func newTestServer(t *testing.T) (*httptest.Server, *app.App) {
 	t.Helper()
-	a, err := app.New(filepath.Join(t.TempDir(), "events.db"))
+	a, err := app.New(filepath.Join(t.TempDir(), "events.db"), app.Config{EmbeddedNATSPort: -1})
 	if err != nil {
 		t.Fatal(err)
 	}

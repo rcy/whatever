@@ -48,6 +48,9 @@ type Config struct {
 	GoogleClientID     string
 	GoogleClientSecret string
 	NATSURL            string
+	// EmbeddedNATSPort is the client port the embedded NATS server listens
+	// on when NATSURL is empty. 0 means 4222; -1 picks a random free port.
+	EmbeddedNATSPort int
 }
 
 func New(filename string, cfg Config) (*App, error) {
@@ -85,7 +88,10 @@ func New(filename string, cfg Config) (*App, error) {
 			return nil, fmt.Errorf("nats store: %w", err)
 		}
 	} else {
-		natsCfg.ClientPort = 4222
+		natsCfg.ClientPort = cfg.EmbeddedNATSPort
+		if natsCfg.ClientPort == 0 {
+			natsCfg.ClientPort = 4222
+		}
 		var err error
 		eventStore, err = evoke.NewEmbeddedNATSStore(filepath.Join(dataDir, "nats"), natsCfg)
 		if err != nil {
