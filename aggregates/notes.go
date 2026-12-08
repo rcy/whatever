@@ -221,6 +221,24 @@ func (a *noteAggregate) HandleCommand(cmd evoke.Command) ([]evoke.Event, error) 
 			}
 		}
 		return nil, fmt.Errorf("tag not found: %s", c.Tag)
+	case commands.AttachNoteFile:
+		if a.owner == "" {
+			return nil, fmt.Errorf("note does not exist")
+		}
+		if a.deleted {
+			return nil, fmt.Errorf("note is deleted")
+		}
+		if c.FileID == uuid.Nil {
+			return nil, fmt.Errorf("file id cannot be empty")
+		}
+		return []evoke.Event{events.NoteFileAttached{
+			NoteID:      aggregateID,
+			FileID:      c.FileID,
+			Name:        c.Name,
+			ContentType: c.ContentType,
+			Size:        c.Size,
+			AttachedAt:  time.Now(),
+		}}, nil
 	case commands.AddNoteDependency:
 		for _, d := range a.dependencies {
 			if d == c.DependencyID {
@@ -287,6 +305,7 @@ func (a *noteAggregate) Apply(e evoke.Event) error {
 			}
 		}
 		a.tags = filtered
+	case events.NoteFileAttached:
 	case events.NoteDependencyAdded:
 		a.dependencies = append(a.dependencies, evt.DependencyID)
 	case events.NoteDependencyRemoved:

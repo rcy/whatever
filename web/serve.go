@@ -131,6 +131,8 @@ func Server(app *app.App, cfg Config) (*chi.Mux, error) {
 		r.Post("/capture/tasks", svc.postCaptureTask)
 		r.Get("/capture/reference", svc.captureReferenceIndex)
 		r.Post("/capture/reference", svc.postCaptureReference)
+		r.Post("/capture/reference/files", svc.postCaptureReferenceFiles)
+		r.Get("/files/{fileID}", svc.getFile)
 		r.Get("/capture/projects", svc.captureProjectsIndex)
 		r.Post("/capture/projects", svc.postCaptureProject)
 		r.Post("/capture/projects/{noteID}/deps", svc.postAddDependency)

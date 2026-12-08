@@ -17,7 +17,7 @@ require (
 	github.com/openai/openai-go v1.12.0
 	github.com/pkg/browser v0.0.0-20240102092130-5ac0b6a4141c
 	github.com/rcy/disco v0.2.2
-	github.com/rcy/evoke v0.3.1
+	github.com/rcy/evoke v0.3.2
 	github.com/riverqueue/river v0.51.2
 	github.com/riverqueue/river/riverdriver/riversqlite v0.51.2
 	github.com/starfederation/datastar-go v1.1.0

@@ -105,6 +105,17 @@ type NoteTagRemoved struct {
 	Tag    string
 }
 
+// NoteFileAttached records a file stored in the files object store under
+// FileID. The bytes live in the object store, not in the event.
+type NoteFileAttached struct {
+	NoteID      uuid.UUID
+	FileID      uuid.UUID
+	Name        string
+	ContentType string
+	Size        int64
+	AttachedAt  time.Time
+}
+
 type NoteDependencyAdded struct {
 	NoteID       uuid.UUID
 	DependencyID uuid.UUID

@@ -57,6 +57,11 @@ func New() (*Projection, error) {
 		return nil, fmt.Errorf("create table note_tags: %w", err)
 	}
 
+	_, err = db.Exec(`create table note_files(id text primary key, note_id text not null, name text not null, content_type text not null, size integer not null, ts integer not null) strict`)
+	if err != nil {
+		return nil, fmt.Errorf("create table note_files: %w", err)
+	}
+
 	_, err = db.Exec(`create table note_dependencies(note_id text not null, dependency_id text not null, primary key(note_id, dependency_id)) strict`)
 	if err != nil {
 		return nil, fmt.Errorf("create table note_dependencies: %w", err)
@@ -147,6 +152,10 @@ func (p *Projection) Handle(evt evoke.Event, replaying bool) error {
 		return err
 	case events.NoteTagRemoved:
 		_, err := p.db.Exec(`delete from note_tags where note_id = ? and tag = ?`, e.NoteID, e.Tag)
+		return err
+	case events.NoteFileAttached:
+		_, err := p.db.Exec(`insert into note_files(id, note_id, name, content_type, size, ts) values(?,?,?,?,?,?)`,
+			e.FileID, e.NoteID, e.Name, e.ContentType, e.Size, e.AttachedAt.UTC().Unix())
 		return err
 	case events.NoteDependencyAdded:
 		_, err := p.db.Exec(`insert into note_dependencies(note_id, dependency_id) values(?,?)`, e.NoteID, e.DependencyID)
@@ -290,6 +299,48 @@ func (p *Projection) FindAllByCategoryAndTagAnyOwner(category, tag string) ([]No
 		 where notes.category = ? and note_tags.tag = ?
 		 order by notes.ts`, category, tag)
 	return noteList, err
+}
+
+// NoteFile is a file attached to a note. Owner is the owning note's owner.
+type NoteFile struct {
+	ID          uuid.UUID `db:"id"`
+	NoteID      uuid.UUID `db:"note_id"`
+	Name        string    `db:"name"`
+	ContentType string    `db:"content_type"`
+	Size        int64     `db:"size"`
+	Ts          int64     `db:"ts"`
+	Owner       string    `db:"owner"`
+}
+
+// FindFile returns a file attached to a live (not deleted) note.
+func (p *Projection) FindFile(fileID uuid.UUID) (NoteFile, error) {
+	var f NoteFile
+	err := p.db.Get(&f,
+		`select note_files.*, notes.owner from note_files
+		 join notes on notes.id = note_files.note_id
+		 where note_files.id = ?`, fileID)
+	return f, err
+}
+
+// FindFilesForNote returns the files attached to a note, oldest first.
+func (p *Projection) FindFilesForNote(noteID uuid.UUID) ([]NoteFile, error) {
+	var files []NoteFile
+	err := p.db.Select(&files,
+		`select note_files.*, notes.owner from note_files
+		 join notes on notes.id = note_files.note_id
+		 where note_files.note_id = ? order by note_files.ts`, noteID)
+	return files, err
+}
+
+// FindFilesByOwnerAndCategory returns files on the owner's live notes in a
+// category, oldest first.
+func (p *Projection) FindFilesByOwnerAndCategory(owner, category string) ([]NoteFile, error) {
+	var files []NoteFile
+	err := p.db.Select(&files,
+		`select note_files.*, notes.owner from note_files
+		 join notes on notes.id = note_files.note_id
+		 where notes.owner = ? and notes.category = ? order by note_files.ts`, owner, category)
+	return files, err
 }
 
 // NoteMatch is a note found by FindByOwnerAndURL, live or deleted.

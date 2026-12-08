@@ -63,6 +63,7 @@ func captureNav(postAction, pictureURL, activePath string) g.Node {
 				h.AutoComplete("off"),
 			),
 		),
+		g.If(activePath == "/capture/reference", uploadNav()),
 		h.A(h.Href("/settings"), h.Style("display:flex; align-items:center"),
 			h.Img(h.Src(pictureURL), h.Style("width:1.5em; height:1.5em; border-radius:50%")),
 		),
@@ -256,11 +257,22 @@ func (s *webservice) captureReferenceIndex(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	noteFiles, err := s.app.Notes.FindFilesByOwnerAndCategory(userInfo.Id, "reference")
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	fileMap := map[uuid.UUID][]note.NoteFile{}
+	for _, f := range noteFiles {
+		fileMap[f.NoteID] = append(fileMap[f.NoteID], f)
+	}
+
 	capturePage(g.Group{
 		captureNavWithRequest(r, "/capture/reference"),
 		tagHeader(allTags, selectedTag),
 		deleteBar(),
-		captureNoteList(noteList, tagMap),
+		captureNoteList(noteList, tagMap, fileMap),
+		uploadOverlay(),
 	}).Render(w)
 }
 
@@ -451,10 +463,10 @@ func deleteBar() g.Node {
 	)
 }
 
-func captureNoteList(noteList []note.Note, tagMap map[uuid.UUID][]string) g.Node {
+func captureNoteList(noteList []note.Note, tagMap map[uuid.UUID][]string, fileMap map[uuid.UUID][]note.NoteFile) g.Node {
 	return h.Div(h.Class("note-list"),
 		g.Map(noteList, func(n note.Note) g.Node {
-			return captureNoteItem(n, tagMap[n.ID])
+			return captureNoteItem(n, tagMap[n.ID], fileMap[n.ID])
 		}),
 	)
 }
@@ -473,7 +485,7 @@ func noteTagSignal(id uuid.UUID) string {
 	return "nt_" + strings.ReplaceAll(id.String(), "-", "_")
 }
 
-func captureNoteItem(n note.Note, tags []string) g.Node {
+func captureNoteItem(n note.Note, tags []string, files []note.NoteFile) g.Node {
 	sig := noteTagSignal(n.ID)
 	return h.Div(
 		h.ID("capture-note-"+n.ID.String()),
@@ -506,6 +518,7 @@ func captureNoteItem(n note.Note, tags []string) g.Node {
 				),
 			),
 		),
+		noteFilesEl(files),
 	)
 }
 
@@ -664,7 +677,8 @@ func (s *webservice) postAddNoteTag(w http.ResponseWriter, r *http.Request) {
 	sse := datastar.NewSSE(w, r)
 	sse.MarshalAndPatchSignals(map[string]string{sig: ""})
 	sse.PatchElementGostar(header)
-	sse.PatchElementGostar(captureNoteItem(n, tags))
+	files, _ := s.app.Notes.FindFilesForNote(noteID)
+	sse.PatchElementGostar(captureNoteItem(n, tags, files))
 }
 
 func (s *webservice) postRemoveNoteTag(w http.ResponseWriter, r *http.Request) {
@@ -694,7 +708,8 @@ func (s *webservice) postRemoveNoteTag(w http.ResponseWriter, r *http.Request) {
 
 	sse := datastar.NewSSE(w, r)
 	sse.PatchElementGostar(header)
-	sse.PatchElementGostar(captureNoteItem(n, tags))
+	files, _ := s.app.Notes.FindFilesForNote(noteID)
+	sse.PatchElementGostar(captureNoteItem(n, tags, files))
 }
 
 func (s *webservice) settingsIndex(w http.ResponseWriter, r *http.Request) {

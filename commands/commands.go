@@ -120,6 +120,16 @@ type RemoveNoteTag struct {
 
 func (c RemoveNoteTag) AggregateID() uuid.UUID { return c.NoteID }
 
+type AttachNoteFile struct {
+	NoteID      uuid.UUID
+	FileID      uuid.UUID
+	Name        string
+	ContentType string
+	Size        int64
+}
+
+func (c AttachNoteFile) AggregateID() uuid.UUID { return c.NoteID }
+
 type AddNoteDependency struct {
 	NoteID       uuid.UUID
 	DependencyID uuid.UUID

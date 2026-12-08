@@ -17,6 +17,7 @@ import (
 	"github.com/rcy/whatever/aggregates"
 	"github.com/rcy/whatever/commands"
 	"github.com/rcy/whatever/events"
+	"github.com/rcy/whatever/files"
 	"github.com/rcy/whatever/projections/note"
 	appriver "github.com/rcy/whatever/river"
 	"github.com/rcy/whatever/workers/bskysync"
@@ -33,6 +34,7 @@ import (
 type App struct {
 	Commander     evoke.CommandSender
 	Notes         *note.Projection
+	Files         *files.Store
 	River         *appriver.Client
 	DataDir       string
 	EvokeFile     string
@@ -71,6 +73,7 @@ func New(filename string, cfg Config) (*App, error) {
 		evoke.EventRegisterer
 		DebugEvents() ([]evoke.RecordedEvent, error)
 		MigrateFromSQLite(sqliteFile string) (int, error)
+		JetStream() jetstream.JetStream
 	}
 	if cfg.NATSURL != "" {
 		nc, err := nats.Connect(cfg.NATSURL)
@@ -116,6 +119,7 @@ func New(filename string, cfg Config) (*App, error) {
 	evoke.RegisterEvent(eventStore, &events.NoteUnstarred{})
 	evoke.RegisterEvent(eventStore, &events.NoteTagAdded{})
 	evoke.RegisterEvent(eventStore, &events.NoteTagRemoved{})
+	evoke.RegisterEvent(eventStore, &events.NoteFileAttached{})
 	evoke.RegisterEvent(eventStore, &events.NoteDependencyAdded{})
 	evoke.RegisterEvent(eventStore, &events.NoteDependencyRemoved{})
 	evoke.RegisterEvent(eventStore, &events.WebhookReceived{})
@@ -142,6 +146,7 @@ func New(filename string, cfg Config) (*App, error) {
 	commandBus.RegisterHandler(commands.UnstarNote{}, noteHandler)
 	commandBus.RegisterHandler(commands.AddNoteTag{}, noteHandler)
 	commandBus.RegisterHandler(commands.RemoveNoteTag{}, noteHandler)
+	commandBus.RegisterHandler(commands.AttachNoteFile{}, noteHandler)
 	commandBus.RegisterHandler(commands.AddNoteDependency{}, noteHandler)
 	commandBus.RegisterHandler(commands.RemoveNoteDependency{}, noteHandler)
 
@@ -174,8 +179,14 @@ func New(filename string, cfg Config) (*App, error) {
 	eventBus.Subscribe(events.NoteUnstarred{}, noteProjection)
 	eventBus.Subscribe(events.NoteTagAdded{}, noteProjection)
 	eventBus.Subscribe(events.NoteTagRemoved{}, noteProjection)
+	eventBus.Subscribe(events.NoteFileAttached{}, noteProjection)
 	eventBus.Subscribe(events.NoteDependencyAdded{}, noteProjection)
 	eventBus.Subscribe(events.NoteDependencyRemoved{}, noteProjection)
+
+	fileStore, err := files.New(context.Background(), eventStore.JetStream())
+	if err != nil {
+		return nil, err
+	}
 
 	// replay old events through the bus
 	err = eventStore.ReplayFrom(0, eventBus.Publish)
@@ -250,6 +261,7 @@ func New(filename string, cfg Config) (*App, error) {
 	return &App{
 		Commander:     commandBus,
 		Notes:         noteProjection,
+		Files:         fileStore,
 		River:         riverClient,
 		DataDir:       dataDir,
 		EvokeFile:     filename,
