@@ -268,17 +268,42 @@ func (s *webservice) eventsIndex(w http.ResponseWriter, r *http.Request) {
 	slices.Reverse(events)
 
 	h.HTML(
+		h.Head(
+			h.Meta(h.Charset("utf-8")),
+			h.Meta(h.Name("viewport"), h.Content("width=device-width, initial-scale=1")),
+			h.TitleEl(g.Text("events")),
+			h.StyleEl(g.Raw(`
+body { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; margin: 1em; }
+table { border-collapse: collapse; }
+td { padding: 2px 1em 2px 0; vertical-align: top; white-space: nowrap; }
+td.payload { white-space: pre-wrap; word-break: break-all; }
+tr:nth-child(even) { background: #f4f4f4; }
+.err { color: red; }
+`)),
+		),
 		h.Body(
 			h.H1(g.Text("events")),
-			g.Map(events, func(ev evoke.RecordedEvent) g.Node {
-				data, err := json.Marshal(ev)
-				if err != nil {
-					return h.Div(h.Style("color: red"), g.Text(err.Error()))
-				}
-				return h.Div(g.Text(string(data)))
-			}),
+			h.Table(
+				g.Map(events, eventRow),
+			),
 		),
 	).Render(w)
+}
+
+func eventRow(ev evoke.RecordedEvent) g.Node {
+	ts := time.Unix(ev.RecordedAt, 0).Format("2006-01-02 15:04:05 MST")
+	var payload g.Node
+	if data, err := json.Marshal(ev.Event); err != nil {
+		payload = h.Td(h.Class("payload err"), g.Text(err.Error()))
+	} else {
+		payload = h.Td(h.Class("payload"), g.Text(string(data)))
+	}
+	return h.Tr(
+		h.Td(g.Text(ts)),
+		h.Td(g.Text(ev.EventType)),
+		h.Td(g.Text(ev.AggregateID.String())),
+		payload,
+	)
 }
 
 func (s *webservice) showNote(w http.ResponseWriter, r *http.Request) {
