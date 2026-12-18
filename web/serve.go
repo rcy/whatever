@@ -144,6 +144,7 @@ func Server(app *app.App, cfg Config) (*chi.Mux, error) {
 		r.Post("/capture/notes/{noteID}/tags", svc.postAddNoteTag)
 		r.Post("/capture/notes/{noteID}/tags/{tag}/remove", svc.postRemoveNoteTag)
 		r.Post("/capture/notes/delete-selected", svc.postCaptureDeleteNotes)
+		r.Post("/capture/reference/tags/{tag}/delete-all", svc.postDeleteTaggedNotes)
 
 		r.Get("/note/{id}", svc.showNote)
 		r.Post("/note/{id}/edit", svc.postEditNote)

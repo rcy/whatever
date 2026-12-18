@@ -1,8 +1,10 @@
 package web
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -270,6 +272,7 @@ func (s *webservice) captureReferenceIndex(w http.ResponseWriter, r *http.Reques
 	capturePage(g.Group{
 		captureNavWithRequest(r, "/capture/reference"),
 		tagHeader(allTags, selectedTag),
+		deleteTagBar(selectedTag, len(noteList)),
 		deleteBar(),
 		captureNoteList(noteList, tagMap, fileMap),
 		uploadOverlay(),
@@ -443,6 +446,46 @@ func (s *webservice) tagHeaderEl(owner, selected string) (g.Node, error) {
 		return nil, err
 	}
 	return tagHeader(tags, selected), nil
+}
+
+// deleteTagBar offers to delete every reference note carrying the selected
+// tag. Hidden for "all", "untagged", and tags with no notes.
+func deleteTagBar(selectedTag string, count int) g.Node {
+	if selectedTag == "" || selectedTag == filterUntagged || count == 0 {
+		return nil
+	}
+	noun := "notes"
+	if count == 1 {
+		noun = "note"
+	}
+	label := fmt.Sprintf("Delete all %d #%s %s", count, selectedTag, noun)
+	confirmMsg, _ := json.Marshal(label + "?")
+	return h.Form(
+		h.Method("POST"),
+		h.Action("/capture/reference/tags/"+url.PathEscape(selectedTag)+"/delete-all"),
+		h.Style("padding:0.5em 1em; margin:0"),
+		g.Attr("onsubmit", "return confirm("+string(confirmMsg)+")"),
+		h.Button(h.Type("submit"), h.Style("color:red"), g.Text(label)),
+	)
+}
+
+// postDeleteTaggedNotes deletes all of the user's reference notes with the
+// tag. Notes are looked up by owner, so only the user's own are touched.
+func (s *webservice) postDeleteTaggedNotes(w http.ResponseWriter, r *http.Request) {
+	userInfo := getUserInfo(r)
+	tag := chi.URLParam(r, "tag")
+	noteList, err := s.app.Notes.FindAllByCategoryAndTag(userInfo.Id, "reference", tag)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	for _, n := range noteList {
+		if err := s.app.Commander.Send(commands.DeleteNote{NoteID: n.ID}); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+	http.Redirect(w, r, "/capture/reference", http.StatusSeeOther)
 }
 
 func deleteBar() g.Node {
