@@ -130,6 +130,22 @@ type AttachNoteFile struct {
 
 func (c AttachNoteFile) AggregateID() uuid.UUID { return c.NoteID }
 
+type AddNoteReference struct {
+	NoteID   uuid.UUID
+	TargetID uuid.UUID
+	Kind     string
+}
+
+func (c AddNoteReference) AggregateID() uuid.UUID { return c.NoteID }
+
+type RemoveNoteReference struct {
+	NoteID   uuid.UUID
+	TargetID uuid.UUID
+	Kind     string
+}
+
+func (c RemoveNoteReference) AggregateID() uuid.UUID { return c.NoteID }
+
 type AddNoteDependency struct {
 	NoteID       uuid.UUID
 	DependencyID uuid.UUID

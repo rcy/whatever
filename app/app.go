@@ -120,6 +120,8 @@ func New(filename string, cfg Config) (*App, error) {
 	evoke.RegisterEvent(eventStore, &events.NoteTagAdded{})
 	evoke.RegisterEvent(eventStore, &events.NoteTagRemoved{})
 	evoke.RegisterEvent(eventStore, &events.NoteFileAttached{})
+	evoke.RegisterEvent(eventStore, &events.NoteReferenceAdded{})
+	evoke.RegisterEvent(eventStore, &events.NoteReferenceRemoved{})
 	evoke.RegisterEvent(eventStore, &events.NoteDependencyAdded{})
 	evoke.RegisterEvent(eventStore, &events.NoteDependencyRemoved{})
 	evoke.RegisterEvent(eventStore, &events.WebhookReceived{})
@@ -147,6 +149,8 @@ func New(filename string, cfg Config) (*App, error) {
 	commandBus.RegisterHandler(commands.AddNoteTag{}, noteHandler)
 	commandBus.RegisterHandler(commands.RemoveNoteTag{}, noteHandler)
 	commandBus.RegisterHandler(commands.AttachNoteFile{}, noteHandler)
+	commandBus.RegisterHandler(commands.AddNoteReference{}, noteHandler)
+	commandBus.RegisterHandler(commands.RemoveNoteReference{}, noteHandler)
 	commandBus.RegisterHandler(commands.AddNoteDependency{}, noteHandler)
 	commandBus.RegisterHandler(commands.RemoveNoteDependency{}, noteHandler)
 
@@ -180,6 +184,8 @@ func New(filename string, cfg Config) (*App, error) {
 	eventBus.Subscribe(events.NoteTagAdded{}, noteProjection)
 	eventBus.Subscribe(events.NoteTagRemoved{}, noteProjection)
 	eventBus.Subscribe(events.NoteFileAttached{}, noteProjection)
+	eventBus.Subscribe(events.NoteReferenceAdded{}, noteProjection)
+	eventBus.Subscribe(events.NoteReferenceRemoved{}, noteProjection)
 	eventBus.Subscribe(events.NoteDependencyAdded{}, noteProjection)
 	eventBus.Subscribe(events.NoteDependencyRemoved{}, noteProjection)
 

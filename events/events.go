@@ -116,6 +116,27 @@ type NoteFileAttached struct {
 	AttachedAt  time.Time
 }
 
+// Reference kinds for NoteReferenceAdded/Removed.
+const (
+	// RefRSSFeed: the note is an entry of the RSS feed note it references.
+	RefRSSFeed = "rss-feed"
+)
+
+// NoteReferenceAdded records that NoteID refers to TargetID. Kind says what
+// the reference means (see the Ref* constants). A reference is identified by
+// (NoteID, TargetID, Kind); a note can hold any number of them.
+type NoteReferenceAdded struct {
+	NoteID   uuid.UUID
+	TargetID uuid.UUID
+	Kind     string
+}
+
+type NoteReferenceRemoved struct {
+	NoteID   uuid.UUID
+	TargetID uuid.UUID
+	Kind     string
+}
+
 type NoteDependencyAdded struct {
 	NoteID       uuid.UUID
 	DependencyID uuid.UUID

@@ -17,6 +17,7 @@ import (
 	"github.com/rcy/evoke"
 	"github.com/rcy/whatever/catalog/notesmeta"
 	"github.com/rcy/whatever/commands"
+	"github.com/rcy/whatever/events"
 	"github.com/rcy/whatever/projections/note"
 	"github.com/riverqueue/river"
 	"mvdan.cc/xurls/v2"
@@ -99,18 +100,23 @@ func (w *JobWorker) syncFeed(ctx context.Context, feedNote note.Note, restore bo
 			continue
 		}
 		if seen[itemKey(item)] {
-			if !restore {
-				continue
+			if restore {
+				found, err := w.restoreItem(feedNote.Owner, item)
+				if err != nil {
+					return fmt.Errorf("restore %s: %w", item.Link, err)
+				}
+				if !found {
+					// Seen but no note exists, not even a deleted one:
+					// skipped by the old first-sync cap, so import it now.
+					newItems = append(newItems, item)
+					continue
+				}
 			}
-			found, err := w.restoreItem(feedNote.Owner, item)
-			if err != nil {
-				return fmt.Errorf("restore %s: %w", item.Link, err)
+			// Backfills the feed link for entries imported before links existed.
+			if err := w.linkExistingItem(feedNote, item); err != nil {
+				return fmt.Errorf("link %s: %w", item.Link, err)
 			}
-			if found {
-				continue
-			}
-			// Seen but no note exists, not even a deleted one: skipped by
-			// the old first-sync cap, so import it now.
+			continue
 		}
 		newItems = append(newItems, item)
 	}
@@ -121,7 +127,7 @@ func (w *JobWorker) syncFeed(ctx context.Context, feedNote note.Note, restore bo
 	})
 	var createErr error
 	for _, item := range newItems {
-		if err := w.createItemNote(feedNote.Owner, item); err != nil {
+		if err := w.createItemNote(feedNote, item); err != nil {
 			createErr = fmt.Errorf("create note for %s: %w", item.Link, err)
 			break
 		}
@@ -134,7 +140,8 @@ func (w *JobWorker) syncFeed(ctx context.Context, feedNote note.Note, restore bo
 	return createErr
 }
 
-func (w *JobWorker) createItemNote(owner string, item *gofeed.Item) error {
+func (w *JobWorker) createItemNote(feedNote note.Note, item *gofeed.Item) error {
+	owner := feedNote.Owner
 	noteID := uuid.New()
 	createdAt := itemTime(item)
 	if createdAt.IsZero() {
@@ -152,7 +159,29 @@ func (w *JobWorker) createItemNote(owner string, item *gofeed.Item) error {
 	if err != nil {
 		return err
 	}
-	return w.cmdSender.Send(commands.AddNoteTag{NoteID: noteID, Tag: ItemTag})
+	if err := w.cmdSender.Send(commands.AddNoteTag{NoteID: noteID, Tag: ItemTag}); err != nil {
+		return err
+	}
+	return w.cmdSender.Send(commands.AddNoteReference{NoteID: noteID, TargetID: feedNote.ID, Kind: events.RefRSSFeed})
+}
+
+// linkExistingItem adds an rss-feed reference from the note previously
+// created for item to the feed, unless it already references a feed. An entry that appears in several
+// feeds stays with the first one, rather than flipping on every sync.
+func (w *JobWorker) linkExistingItem(feedNote note.Note, item *gofeed.Item) error {
+	matches, err := w.notes.FindByOwnerAndURL(feedNote.Owner, item.Link)
+	if err != nil || len(matches) == 0 {
+		return err
+	}
+	m := matches[0]
+	if m.ID == feedNote.ID {
+		return nil
+	}
+	feeds, err := w.notes.FindReferences(m.ID, events.RefRSSFeed)
+	if err != nil || len(feeds) > 0 {
+		return err
+	}
+	return w.cmdSender.Send(commands.AddNoteReference{NoteID: m.ID, TargetID: feedNote.ID, Kind: events.RefRSSFeed})
 }
 
 // itemText returns "Title link" using the feed's own title, matching the

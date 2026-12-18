@@ -42,6 +42,8 @@ func (f *fakeSender) Send(cmd evoke.Command) error {
 		evt = events.NoteUndeleted{NoteID: c.NoteID}
 	case commands.UpdateNoteText:
 		evt = events.NoteTextUpdated{NoteID: c.NoteID, Text: c.Text}
+	case commands.AddNoteReference:
+		evt = events.NoteReferenceAdded{NoteID: c.NoteID, TargetID: c.TargetID, Kind: c.Kind}
 	default:
 		return nil
 	}
@@ -295,5 +297,75 @@ func mustHandle(t *testing.T, p *note.Projection, e evoke.Event) {
 	t.Helper()
 	if err := p.Handle(e, false); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestFeedLinks(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(rssFeed(3)))
+	}))
+	defer srv.Close()
+
+	proj, err := note.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	feedID := uuid.New()
+	mustHandle(t, proj, events.NoteCreated{NoteID: feedID, Owner: "u1", Text: srv.URL + "/feed.xml",
+		Category: notesmeta.Note.Slug, Subcategory: "bookmark", CreatedAt: time.Now()})
+	mustHandle(t, proj, events.NoteTagAdded{NoteID: feedID, Tag: FeedTag})
+
+	// Entries 1 and 2 were imported before feed links existed. Entry 2 is
+	// already linked to another feed, so it must stay there.
+	dataDir := t.TempDir()
+	if err := saveSeen(dataDir, feedID, map[string]bool{"g1": true, "g2": true}); err != nil {
+		t.Fatal(err)
+	}
+	old1, old2, otherFeed := uuid.New(), uuid.New(), uuid.New()
+	for id, link := range map[uuid.UUID]string{old1: "https://example.com/1", old2: "https://example.com/2"} {
+		mustHandle(t, proj, events.NoteCreated{NoteID: id, Owner: "u1", Text: link,
+			Category: notesmeta.Note.Slug, Subcategory: "process", CreatedAt: time.Now()})
+	}
+	mustHandle(t, proj, events.NoteReferenceAdded{NoteID: old2, TargetID: otherFeed, Kind: events.RefRSSFeed})
+
+	sender := &fakeSender{proj: proj}
+	w := NewJobWorker(sender, proj, dataDir)
+	if err := w.Work(context.Background(), &river.Job[JobArgs]{}); err != nil {
+		t.Fatal(err)
+	}
+
+	created := sender.created()
+	if len(created) != 1 {
+		t.Fatalf("created %d notes, want 1", len(created))
+	}
+	for id, want := range map[uuid.UUID]uuid.UUID{
+		old1:              feedID,    // backfilled
+		old2:              otherFeed, // left alone
+		created[0].NoteID: feedID,    // linked on creation
+	} {
+		got, err := proj.FindReferences(id, events.RefRSSFeed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0] != want {
+			t.Errorf("note %s references %v, want %s", id, got, want)
+		}
+	}
+
+	// A second sync sends no more links.
+	sender.sent = nil
+	if err := w.Work(context.Background(), &river.Job[JobArgs]{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(sender.sent) != 0 {
+		t.Errorf("resync sent %+v", sender.sent)
+	}
+
+	ids, err := proj.FindReferrers(feedID, events.RefRSSFeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 2 {
+		t.Errorf("feed has %d linked notes, want 2", len(ids))
 	}
 }

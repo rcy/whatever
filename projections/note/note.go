@@ -62,6 +62,12 @@ func New() (*Projection, error) {
 		return nil, fmt.Errorf("create table note_files: %w", err)
 	}
 
+	// Rows are kept when a note is deleted, so an undeleted note keeps its references.
+	_, err = db.Exec(`create table note_references(note_id text not null, target_id text not null, kind text not null, primary key(note_id, target_id, kind)) strict`)
+	if err != nil {
+		return nil, fmt.Errorf("create table note_references: %w", err)
+	}
+
 	_, err = db.Exec(`create table note_dependencies(note_id text not null, dependency_id text not null, primary key(note_id, dependency_id)) strict`)
 	if err != nil {
 		return nil, fmt.Errorf("create table note_dependencies: %w", err)
@@ -156,6 +162,12 @@ func (p *Projection) Handle(evt evoke.Event, replaying bool) error {
 	case events.NoteFileAttached:
 		_, err := p.db.Exec(`insert into note_files(id, note_id, name, content_type, size, ts) values(?,?,?,?,?,?)`,
 			e.FileID, e.NoteID, e.Name, e.ContentType, e.Size, e.AttachedAt.UTC().Unix())
+		return err
+	case events.NoteReferenceAdded:
+		_, err := p.db.Exec(`insert or ignore into note_references(note_id, target_id, kind) values(?,?,?)`, e.NoteID, e.TargetID, e.Kind)
+		return err
+	case events.NoteReferenceRemoved:
+		_, err := p.db.Exec(`delete from note_references where note_id = ? and target_id = ? and kind = ?`, e.NoteID, e.TargetID, e.Kind)
 		return err
 	case events.NoteDependencyAdded:
 		_, err := p.db.Exec(`insert into note_dependencies(note_id, dependency_id) values(?,?)`, e.NoteID, e.DependencyID)
@@ -385,6 +397,22 @@ func (p *Projection) FindTagsForNote(noteID uuid.UUID) ([]string, error) {
 	var tags []string
 	err := p.db.Select(&tags, `select tag from note_tags where note_id = ? order by tag`, noteID)
 	return tags, err
+}
+
+// FindReferences returns the notes that noteID references with the given
+// kind, including deleted ones.
+func (p *Projection) FindReferences(noteID uuid.UUID, kind string) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	err := p.db.Select(&ids, `select target_id from note_references where note_id = ? and kind = ? order by target_id`, noteID, kind)
+	return ids, err
+}
+
+// FindReferrers returns the notes that reference targetID with the given
+// kind, including deleted ones.
+func (p *Projection) FindReferrers(targetID uuid.UUID, kind string) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	err := p.db.Select(&ids, `select note_id from note_references where target_id = ? and kind = ? order by note_id`, targetID, kind)
+	return ids, err
 }
 
 func (p *Projection) FindTagsByOwnerAndCategory(owner, category string) ([]NoteTag, error) {

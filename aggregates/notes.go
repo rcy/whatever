@@ -2,6 +2,7 @@ package aggregates
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,6 +32,12 @@ type noteAggregate struct {
 	starred      bool
 	tags         []string
 	dependencies []uuid.UUID
+	references   []noteRef
+}
+
+type noteRef struct {
+	target uuid.UUID
+	kind   string
 }
 
 func NewNoteAggregate(id uuid.UUID) *noteAggregate {
@@ -239,6 +246,28 @@ func (a *noteAggregate) HandleCommand(cmd evoke.Command) ([]evoke.Event, error) 
 			Size:        c.Size,
 			AttachedAt:  time.Now(),
 		}}, nil
+	case commands.AddNoteReference:
+		if a.owner == "" {
+			return nil, fmt.Errorf("note does not exist")
+		}
+		if c.TargetID == uuid.Nil {
+			return nil, fmt.Errorf("target id cannot be empty")
+		}
+		if c.TargetID == aggregateID {
+			return nil, fmt.Errorf("note cannot reference itself")
+		}
+		if c.Kind == "" {
+			return nil, fmt.Errorf("reference kind cannot be empty")
+		}
+		if slices.Contains(a.references, noteRef{c.TargetID, c.Kind}) {
+			return nil, fmt.Errorf("reference already exists")
+		}
+		return []evoke.Event{events.NoteReferenceAdded{NoteID: aggregateID, TargetID: c.TargetID, Kind: c.Kind}}, nil
+	case commands.RemoveNoteReference:
+		if !slices.Contains(a.references, noteRef{c.TargetID, c.Kind}) {
+			return nil, fmt.Errorf("reference not found")
+		}
+		return []evoke.Event{events.NoteReferenceRemoved{NoteID: aggregateID, TargetID: c.TargetID, Kind: c.Kind}}, nil
 	case commands.AddNoteDependency:
 		for _, d := range a.dependencies {
 			if d == c.DependencyID {
@@ -306,6 +335,12 @@ func (a *noteAggregate) Apply(e evoke.Event) error {
 		}
 		a.tags = filtered
 	case events.NoteFileAttached:
+	case events.NoteReferenceAdded:
+		a.references = append(a.references, noteRef{evt.TargetID, evt.Kind})
+	case events.NoteReferenceRemoved:
+		a.references = slices.DeleteFunc(a.references, func(r noteRef) bool {
+			return r == noteRef{evt.TargetID, evt.Kind}
+		})
 	case events.NoteDependencyAdded:
 		a.dependencies = append(a.dependencies, evt.DependencyID)
 	case events.NoteDependencyRemoved:
